@@ -1,6 +1,6 @@
 import { connectDB } from '@/lib/mongodb'
 import { Program } from '@/models'
-import { runSeed } from '@/app/api/seed/route'
+import { runSeed } from '@/lib/seed'
 import CampusDashboardClient from '@/components/CampusDashboardClient'
 
 export const dynamic = 'force-dynamic'

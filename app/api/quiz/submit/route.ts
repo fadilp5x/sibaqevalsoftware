@@ -1,33 +1,42 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { connectDB } from '@/lib/mongodb'
 import { Quiz, Attempt, Program } from '@/models'
+import { gradeAnswers, escapeRegex, studyStreak } from '@/lib/assessment'
 
 export async function POST(request: NextRequest) {
-  await connectDB()
-
-  const body = await request.json()
+  const body = await request.json().catch(() => null)
+  if (!body || typeof body !== 'object') return NextResponse.json({ error: 'Invalid request' }, { status: 400 })
   const {
     quizId,
-    programCode,
-    candidateName,
-    answers,
+    submissionId,
+    programCode: rawCode,
+    candidateName: rawName,
+    answers: rawAnswers,
     timeTakenSeconds,
   } = body
 
-  if (!quizId || !programCode || !candidateName || !answers) {
-    return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
+  if (typeof quizId !== 'string' || !/^[a-f\d]{24}$/i.test(quizId) ||
+      typeof rawCode !== 'string' || !rawCode.trim() || rawCode.length > 80 ||
+      typeof rawName !== 'string' || !rawName.trim() || rawName.length > 100 ||
+      !Array.isArray(rawAnswers) ||
+      (submissionId !== undefined && (typeof submissionId !== 'string' || !/^[a-f0-9-]{36}$/i.test(submissionId))) ||
+      (timeTakenSeconds !== undefined && (!Number.isFinite(timeTakenSeconds) || timeTakenSeconds < 0))) {
+    return NextResponse.json({ error: 'Invalid required fields' }, { status: 400 })
   }
-
-  const quiz = await Quiz.findById(quizId)
-  if (!quiz) {
-    return NextResponse.json({ error: 'Quiz not found' }, { status: 404 })
+  const programCode = rawCode.trim().toUpperCase()
+  await connectDB()
+  const [quiz, program] = await Promise.all([Quiz.findById(quizId), Program.findOne({ code: programCode })])
+  if (!quiz || quiz.programCode !== programCode || !program) {
+    return NextResponse.json({ error: 'Quiz not found for this program' }, { status: 404 })
   }
+  const candidateName = program.candidates.find(c => c.name.trim().toLowerCase() === rawName.trim().toLowerCase())?.name || rawName.trim()
+  const candidateFilter = { programCode, candidateName: { $regex: new RegExp('^' + escapeRegex(candidateName) + '$', 'i') } }
+  let graded
+  try { graded = gradeAnswers(quiz.questions, rawAnswers) }
+  catch (error) { return NextResponse.json({ error: (error as Error).message }, { status: 400 }) }
+  const { answers, score, totalQuestions, percentage } = graded
 
-  const score = answers.filter((a: { isCorrect: boolean }) => a.isCorrect).length
-  const totalQuestions = quiz.questions.length
-  const percentage = Math.round((score / totalQuestions) * 100)
-
-  const attempt = await Attempt.create({
+  const attemptData = {
     quizId,
     programCode,
     candidateName,
@@ -36,15 +45,20 @@ export async function POST(request: NextRequest) {
     score,
     totalQuestions,
     percentage,
-    timeTakenSeconds: timeTakenSeconds || 0,
+    timeTakenSeconds: Math.round(timeTakenSeconds || 0),
     submittedAt: new Date(),
-  })
+  }
+  // Retries reuse a submission id, preserving the original result.
+  const attempt = submissionId
+    ? await Attempt.findOneAndUpdate({ submissionId, quizId, programCode, candidateName }, { $setOnInsert: { ...attemptData, submissionId } }, { upsert: true, new: true })
+    : await Attempt.create(attemptData)
+  if (!attempt) return NextResponse.json({ error: 'Unable to save attempt' }, { status: 500 })
 
   // Recalculate per-topic accuracy for this candidate across ALL past attempts
-  const allAttempts = await Attempt.find({ programCode, candidateName }).lean()
+  const allAttempts = await Attempt.find(candidateFilter).lean()
 
   type TagStats = { correct: number; total: number }
-  const tagMap: Record<string, TagStats> = {}
+  const tagMap: Record<string, TagStats> = Object.create(null)
 
   for (const att of allAttempts) {
     for (const ans of att.answers) {
@@ -64,7 +78,6 @@ export async function POST(request: NextRequest) {
   }
 
   // Update or auto-register the candidate in the program
-  const program = await Program.findOne({ code: programCode })
   if (program) {
     let candIdx = program.candidates.findIndex(
       (c: { name: string }) => c.name.trim().toLowerCase() === candidateName.trim().toLowerCase()
@@ -90,31 +103,13 @@ export async function POST(request: NextRequest) {
     program.candidates[candIdx].strengths = Array.from(new Set(strengths))
     program.candidates[candIdx].weaknesses = Array.from(new Set(weaknesses))
 
-    const candAttempts = await Attempt.find({
-      programCode,
-      candidateName: { $regex: new RegExp(`^${candidateName.trim()}$`, 'i') },
-    }).lean()
-
-    const totalPct = candAttempts.reduce((sum, a) => sum + a.percentage, 0)
-    program.candidates[candIdx].overallAccuracy = Math.round(totalPct / (candAttempts.length || 1))
-
-    if (candAttempts.length > 1) {
-      const lastAttempt = candAttempts[candAttempts.length - 2]
-      const daysDiff = Math.floor(
-        (Date.now() - new Date(lastAttempt.submittedAt).getTime()) / 86_400_000
-      )
-      if (daysDiff <= 1) {
-        program.candidates[candIdx].streakDays += 1
-      } else {
-        program.candidates[candIdx].streakDays = 1
-      }
-    } else {
-      program.candidates[candIdx].streakDays = 1
-    }
+    const totalPct = allAttempts.reduce((sum, att) => sum + att.percentage, 0)
+    program.candidates[candIdx].overallAccuracy = Math.round(totalPct / (allAttempts.length || 1))
+    program.candidates[candIdx].streakDays = studyStreak(allAttempts.map(att => att.submittedAt))
 
     program.markModified('candidates')
     await program.save()
   }
 
-  return NextResponse.json({ attempt, strengths, weaknesses, percentage })
+  return NextResponse.json({ attempt, strengths, weaknesses, percentage: attempt.percentage })
 }

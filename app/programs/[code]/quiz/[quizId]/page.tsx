@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useParams } from 'next/navigation'
 import Link from 'next/link'
 import {
@@ -77,7 +77,14 @@ export default function QuizEnginePage() {
   const [streak, setStreak] = useState(0)
   const [timer, setTimer] = useState(3600)
   const [soundMuted, setSoundMuted] = useState(false)
-  const [startTime] = useState(Date.now())
+  const submissionId = useRef('')
+  const startTime = useRef(0)
+  const deadline = useRef(0)
+  const submitting = useRef(false)
+  const submitLatest = useRef<() => void>(() => {})
+  const [saving, setSaving] = useState(false)
+  const [submitError, setSubmitError] = useState('')
+  const [loadError, setLoadError] = useState('')
   const [result, setResult] = useState<{ percentage: number; score: number; total: number } | null>(
     null
   )
@@ -104,49 +111,37 @@ export default function QuizEnginePage() {
   // Load quiz data
   useEffect(() => {
     fetch(`/api/programs/${code}`)
-      .then((r) => r.json())
+      .then((r) => { if (!r.ok) throw new Error('Unable to load quiz'); return r.json() })
       .then((data) => {
         const q = data.quizzes?.find((qz: Quiz) => qz._id === quizId)
-        if (q) {
+        if (q?.questions.length) {
           setQuiz(q)
           setTimer((q.durationMinutes || 60) * 60)
-        }
+        } else { setLoadError('This quiz is unavailable or contains no questions.') }
         setCandidates(data.program?.candidates || [])
       })
-      .catch((e) => console.error('Failed to load quiz:', e))
+      .catch(() => setLoadError('Unable to load quiz. Refresh this page to try again.'))
   }, [code, quizId])
 
   // Timer tick — timestamp based so background tabs or mobile sleep never freeze it
   useEffect(() => {
     if (phase !== 'in-progress' || !quiz) return
-    const key = `timer-end-${quizId}-${selectedCandidate}`
-    let targetEnd = Number(localStorage.getItem(key))
-
-    const totalSeconds = (quiz.durationMinutes || 60) * 60
-    if (!targetEnd || isNaN(targetEnd) || targetEnd <= Date.now()) {
-      targetEnd = Date.now() + totalSeconds * 1000
-      localStorage.setItem(key, String(targetEnd))
-    }
-
     const updateTimer = () => {
-      const remaining = Math.max(0, Math.round((targetEnd - Date.now()) / 1000))
+      const remaining = Math.max(0, Math.ceil((deadline.current - Date.now()) / 1000))
       setTimer(remaining)
-      if (remaining <= 0) {
+      if (remaining === 0) {
         clearInterval(interval)
-        localStorage.removeItem(key)
-        handleSubmit()
+        submitLatest.current()
       }
     }
-
-    updateTimer()
     const interval = setInterval(updateTimer, 500)
+    updateTimer()
     return () => clearInterval(interval)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, selectedCandidate, quiz])
+  }, [phase, quiz])
 
   // Keyboard shortcuts
   useEffect(() => {
-    if (phase !== 'in-progress' || checked) return
+    if (phase !== 'in-progress' || checked || saving || timer <= 0) return
     const handler = (e: KeyboardEvent) => {
       const map: Record<string, number> = {
         '1': 0,
@@ -162,18 +157,21 @@ export default function QuizEnginePage() {
         C: 2,
         D: 3,
       }
-      if (e.key in map) {
+      if (Date.now() >= deadline.current || e.repeat) return
+      if (e.key in map && map[e.key] < (quiz?.questions[currentQ]?.options.length || 0)) {
+        e.preventDefault()
         playSelectOption()
         setSelectedOption(map[e.key])
       }
       if (e.key === 'Enter' && selectedOption !== null) {
+        e.preventDefault()
         handleCheck()
       }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, checked, selectedOption])
+  }, [phase, checked, selectedOption, saving, timer, quiz, currentQ])
 
   // Load recent users
   useEffect(() => {
@@ -190,7 +188,11 @@ export default function QuizEnginePage() {
 
   const handleStartWithUser = (nameToUse: string) => {
     const cleanName = nameToUse.trim()
-    if (!cleanName) return
+    if (!cleanName || cleanName.length > 100 || !quiz?.questions.length) return
+    submissionId.current = crypto.randomUUID()
+    startTime.current = Date.now()
+    deadline.current = startTime.current + (quiz.durationMinutes || 60) * 60000
+    setTimer((quiz.durationMinutes || 60) * 60)
     playClickPop()
 
     try {
@@ -209,13 +211,13 @@ export default function QuizEnginePage() {
   }
 
   const handleSelectOptionClick = (idx: number) => {
-    if (checked) return
+    if (checked || saving || timer <= 0 || Date.now() >= deadline.current) return
     playSelectOption()
     setSelectedOption(idx)
   }
 
   const handleCheck = () => {
-    if (selectedOption === null || !quiz) return
+    if (selectedOption === null || !quiz || checked || saving || timer <= 0 || Date.now() >= deadline.current) return
     const question = quiz.questions[currentQ]
     const isAnsCorrect = selectedOption === question.correctOptionIndex
 
@@ -241,7 +243,7 @@ export default function QuizEnginePage() {
 
   const handleContinue = () => {
     playClickPop()
-    if (!quiz) return
+    if (!quiz || saving || timer <= 0) return
     if (currentQ + 1 >= quiz.questions.length) {
       handleSubmit()
     } else {
@@ -252,30 +254,33 @@ export default function QuizEnginePage() {
   }
 
   const handleSubmit = async () => {
-    if (!quiz) return
-    playVictoryFanfare()
-    const timeTaken = Math.round((Date.now() - startTime) / 1000)
-    localStorage.removeItem(`timer-${quizId}-${selectedCandidate}`)
-
-    const res = await fetch('/api/quiz/submit', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        quizId,
-        programCode: code,
-        candidateName: selectedCandidate,
-        answers,
-        timeTakenSeconds: timeTaken,
-      }),
-    })
-    const data = await res.json()
-    setResult({
-      percentage: data.percentage,
-      score: data.attempt?.score,
-      total: data.attempt?.totalQuestions,
-    })
-    setPhase('completed')
+    if (!quiz || submitting.current) return
+    submitting.current = true
+    setSaving(true)
+    setSubmitError('')
+    try {
+      const res = await fetch('/api/quiz/submit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          quizId, submissionId: submissionId.current, programCode: code, candidateName: selectedCandidate, answers,
+          timeTakenSeconds: Math.min((quiz.durationMinutes || 60) * 60, Math.round((Date.now() - startTime.current) / 1000)),
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok || !data.attempt) throw new Error(data.error || 'Submission failed')
+      setResult({ percentage: data.percentage, score: data.attempt.score, total: data.attempt.totalQuestions })
+      setPhase('completed')
+      playVictoryFanfare()
+    } catch {
+      setSubmitError('Could not confirm your submission. Check your connection and try again.')
+    } finally {
+      submitting.current = false
+      setSaving(false)
+    }
   }
+
+  useEffect(() => { submitLatest.current = handleSubmit })
 
   const formatTime = (s: number) => {
     const m = Math.floor(s / 60)
@@ -336,6 +341,7 @@ export default function QuizEnginePage() {
             </p>
           </div>
 
+          {loadError && <p role="alert" className="mb-4 rounded-xl bg-red-50 text-red-800 p-3 text-sm font-bold">{loadError}</p>}
           {/* Name Entry Card */}
           <div className="bg-white rounded-2xl border-2 border-[#1CB0F6] border-b-4 p-5 mb-5 shadow-xs">
             <div className="flex items-center gap-2 mb-2">
@@ -362,6 +368,7 @@ export default function QuizEnginePage() {
                 onChange={(e) => setNameInput(e.target.value)}
                 placeholder="Candidate name (e.g. Sahal, Fadil, Ashif KC)..."
                 className="w-full bg-[#F7F7F7] border-2 border-[#E5E5E5] rounded-xl px-4 py-3 text-sm font-bold text-[#4B4B4B] placeholder-[#777777] focus:outline-none focus:border-[#1CB0F6] focus:bg-white transition-all"
+                maxLength={100}
                 autoFocus
               />
               <datalist id="candidate-suggestions">
@@ -404,7 +411,7 @@ export default function QuizEnginePage() {
 
               <button
                 type="submit"
-                disabled={!nameInput.trim()}
+                disabled={!nameInput.trim() || !quiz?.questions.length}
                 className="w-full py-3.5 rounded-2xl bg-[#58CC02] border-2 border-[#58A700] border-b-4 text-white font-black text-xs sm:text-sm uppercase tracking-wider hover:bg-[#58A700] active:border-b-0 active:translate-y-[4px] transition-all duration-75 shadow-xs disabled:opacity-40 select-none"
               >
                 Start Quiz as &ldquo;{nameInput.trim() || 'Student'}&rdquo; →
@@ -652,7 +659,7 @@ export default function QuizEnginePage() {
                 key={idx}
                 dir={isRtl ? 'rtl' : 'ltr'}
                 onClick={() => handleSelectOptionClick(idx)}
-                disabled={checked}
+                disabled={checked || saving || timer <= 0}
                 className={`w-full flex items-center gap-3 p-4 rounded-2xl border-2 border-b-4 transition-all duration-75 active:border-b-0 active:translate-y-[4px] disabled:cursor-default select-none ${
                   isRtl ? 'text-right' : 'text-left'
                 } ${optionStyle}`}
@@ -681,6 +688,7 @@ export default function QuizEnginePage() {
         </div>
       </div>
 
+      {(saving || submitError) && <div className="max-w-2xl mx-auto px-4 w-full mb-4" role="status"><div className="rounded-xl border bg-white p-4 text-sm font-bold">{saving ? 'Saving your answers…' : submitError}{submitError && <button onClick={handleSubmit} className="ml-3 underline text-blue-700">Retry submission</button>}</div></div>}
       {/* Duolingo Full-Width Slide-Up Bottom Check Sheet */}
       <div
         className={`fixed bottom-0 inset-x-0 z-40 p-4 sm:p-5 transition-all duration-200 border-t-2 select-none ${
@@ -731,7 +739,7 @@ export default function QuizEnginePage() {
           {!checked ? (
             <button
               onClick={handleCheck}
-              disabled={selectedOption === null}
+              disabled={selectedOption === null || saving || timer <= 0}
               className={`px-8 py-3.5 rounded-2xl font-black text-xs sm:text-sm uppercase tracking-wider transition-all duration-75 border-b-4 active:border-b-0 active:translate-y-[4px] ${
                 selectedOption === null
                   ? 'bg-[#E5E5E5] border-[#DCDCDC] text-[#777777] cursor-not-allowed'
@@ -743,6 +751,7 @@ export default function QuizEnginePage() {
           ) : (
             <button
               onClick={handleContinue}
+              disabled={saving || timer <= 0}
               className={`px-8 py-3.5 rounded-2xl font-black text-xs sm:text-sm uppercase tracking-wider transition-all duration-75 border-b-4 active:border-b-0 active:translate-y-[4px] text-white flex items-center justify-center gap-2 ${
                 isAnsCorrect
                   ? 'bg-[#58CC02] border-[#58A700] hover:bg-[#58A700]'

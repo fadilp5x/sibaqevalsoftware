@@ -12,6 +12,8 @@ import {
   Check,
   Volume2,
   VolumeX,
+  Search,
+  RefreshCw,
 } from 'lucide-react'
 import ProgramCard from '@/components/ProgramCard'
 import AddProgramModal from '@/components/AddProgramModal'
@@ -45,6 +47,10 @@ export default function CampusDashboardClient({
   const [activeView, setActiveView] = useState<MainView>(
     initialView === 'stats' || initialView === 'api' ? initialView : 'programs'
   )
+  const [query, setQuery] = useState('')
+  const [sort, setSort] = useState<'code' | 'readiness' | 'name'>('code')
+  const [refreshing, setRefreshing] = useState(false)
+  const [refreshError, setRefreshError] = useState('')
   const [activeDivision, setActiveDivision] = useState<DivisionFilter>('All')
   const [isAddModalOpen, setIsAddModalOpen] = useState(false)
   const [isAdminOpen, setIsAdminOpen] = useState(false)
@@ -93,15 +99,18 @@ export default function CampusDashboardClient({
   }
 
   const handleDataRefresh = async () => {
+    setRefreshing(true)
+    setRefreshError('')
     try {
-      const res = await fetch('/api/programs')
+      const res = await fetch('/api/programs', { cache: 'no-store' })
+      if (!res.ok) throw new Error('Refresh failed')
       const data = await res.json()
       if (Array.isArray(data)) {
         setPrograms(data)
       }
     } catch (e) {
-      console.error('Failed to reload programs:', e)
-    }
+      setRefreshError('Could not refresh programs. Please try again.')
+    } finally { setRefreshing(false) }
   }
 
   const handleCopyQuickStats = () => {
@@ -116,13 +125,18 @@ export default function CampusDashboardClient({
   }
 
   // Filter programs based on selected division tab
+  const readiness = (p: IProgram) => {
+    const candidates = p.candidates || []
+    return candidates.length ? candidates.reduce((total, candidate) => total + (candidate.overallAccuracy || 0), 0) / candidates.length : 0
+  }
+  const normalizedQuery = query.trim().toLowerCase()
   const filteredPrograms = programs.filter((p) => {
-    if (activeDivision === 'All') return true
-    if (activeDivision === 'Wusta / Ula') {
-      return p.division === 'Wusta' || p.division === 'Ula'
-    }
-    return p.division === activeDivision
-  })
+    const matchesDivision = activeDivision === 'All' || (activeDivision === 'Wusta / Ula'
+      ? p.division === 'Wusta' || p.division === 'Ula'
+      : p.division === activeDivision)
+    const searchText = [p.code, p.title, p.division, p.category, p.skill, ...(p.candidates || []).map(c => c.name)].join(' ').toLowerCase()
+    return matchesDivision && searchText.includes(normalizedQuery)
+  }).sort((a, b) => sort === 'readiness' ? readiness(a) - readiness(b) : sort === 'name' ? a.title.localeCompare(b.title) : a.code.localeCompare(b.code))
 
   // Campus stats calculations
   const allCandidates = programs.flatMap((p) => p.candidates || [])
@@ -385,23 +399,37 @@ export default function CampusDashboardClient({
                 </div>
               </div>
 
+              <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
+                <label className="flex flex-1 items-center gap-3 rounded-2xl border-2 bg-white border-[#E5E5E5] px-4 py-3 focus-within:border-[#1CB0F6]">
+                  <Search className="w-5 h-5 text-[#777777] shrink-0" />
+                  <input aria-label="Search programs or candidates" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search programs or candidates" className="w-full bg-transparent outline-none text-sm font-bold min-w-0" />
+                </label>
+                <select aria-label="Sort programs" value={sort} onChange={e => setSort(e.target.value as typeof sort)} className="rounded-2xl border-2 border-[#E5E5E5] bg-white px-4 py-3 text-sm font-bold">
+                  <option value="code">Program code</option><option value="name">Name A–Z</option><option value="readiness">Needs practice first</option>
+                </select>
+                <button disabled={refreshing} onClick={handleDataRefresh} className="flex items-center justify-center gap-2 rounded-2xl border-2 border-[#E5E5E5] bg-white px-4 py-3 text-sm font-bold disabled:opacity-50">
+                  <RefreshCw className={refreshing ? 'w-4 h-4 animate-spin' : 'w-4 h-4'} /> Refresh
+                </button>
+              </div>
+              <div role="status" className="text-xs font-bold text-[#777777]">{refreshError || `${filteredPrograms.length} of ${programs.length} programs`}</div>
               {/* Programs Grid */}
               {filteredPrograms.length === 0 ? (
                 <div className="text-center py-20 bg-white rounded-3xl border-2 border-dashed border-[#E5E5E5] p-8">
                   <h3 className="text-base font-black text-[#4B4B4B] mb-1 uppercase">
-                    No programs enrolled under {activeDivision}
+                    {query ? 'No matching programs' : `No programs enrolled under ${activeDivision}`}
                   </h3>
                   <p className="text-[#777777] text-xs font-bold mb-4">
-                    Quickly add official SIBAQ presets or create a custom training track.
+                    {query ? 'Try a different program name, code or candidate.' : 'Add a preset or create a custom training track.'}
                   </p>
                   <button
                     onClick={() => {
                       playClickPop()
-                      setIsAddModalOpen(true)
+                      if (query) setQuery('')
+                      else setIsAddModalOpen(true)
                     }}
                     className="px-5 py-2.5 bg-[#58CC02] border-b-4 border-[#58A700] text-white rounded-xl text-xs font-black uppercase active:border-b-0 active:translate-y-[4px] transition-all"
                   >
-                    + Add Program to {activeDivision}
+                    {query ? 'Clear search' : `+ Add Program to ${activeDivision}`}
                   </button>
                 </div>
               ) : (

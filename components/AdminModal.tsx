@@ -27,6 +27,9 @@ type AdminTab = 'candidates' | 'programs' | 'quizzes' | 'attempts'
 
 export default function AdminModal({ isOpen, onClose, onDataChanged }: AdminModalProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('candidates')
+  const [adminToken, setAdminToken] = useState('')
+  const [authorized, setAuthorized] = useState(false)
+  const [accessError, setAccessError] = useState('')
   const [loading, setLoading] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
 
@@ -64,30 +67,45 @@ export default function AdminModal({ isOpen, onClose, onDataChanged }: AdminModa
   // Fetch overview data directly when modal is opened
   const fetchOverview = async () => {
     setLoading(true)
+    setAccessError('')
     try {
-      const res = await fetch('/api/admin')
+      const res = await fetch('/api/admin', { headers: { 'x-admin-token': adminToken }, cache: 'no-store' })
       const data = await res.json()
       if (res.ok) {
+        setAuthorized(true)
         setCandidates(data.candidates || [])
         setPrograms(data.programs || [])
         setQuizzes(data.quizzes || [])
         setMaterials(data.materials || [])
         setAttempts(data.attempts || [])
+      } else {
+        setAuthorized(false)
+        setAccessError(data.error || 'Unable to access admin tools')
       }
     } catch {
-      // ignore
+      setAccessError('Unable to connect. Try again.')
     } finally {
       setLoading(false)
     }
   }
 
   useEffect(() => {
-    if (isOpen) {
-      fetchOverview()
-    }
+    if (!isOpen) { setAdminToken(''); setAuthorized(false); setAccessError('') }
   }, [isOpen])
 
   if (!isOpen) return null
+
+  if (!authorized) return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+      <form onSubmit={e => { e.preventDefault(); fetchOverview() }} className="w-full max-w-md rounded-3xl bg-white p-6 shadow-xl space-y-4">
+        <div className="flex justify-between items-center"><h2 className="text-xl font-black">Coordinator access</h2><button type="button" onClick={onClose} aria-label="Close admin login"><X className="w-5 h-5"/></button></div>
+        <p className="text-sm text-slate-600">Enter the server-configured admin access token to manage assessment records.</p>
+        <input type="password" autoComplete="current-password" aria-label="Admin access token" value={adminToken} onChange={e => setAdminToken(e.target.value)} className="w-full border-2 rounded-xl p-3" required />
+        {accessError && <p role="alert" className="text-sm text-red-700">{accessError}</p>}
+        <button type="submit" disabled={loading || !adminToken} className="w-full bg-slate-900 text-white font-bold rounded-xl p-3 disabled:opacity-50">{loading ? 'Checking…' : 'Unlock admin tools'}</button>
+      </form>
+    </div>
+  )
 
   // ── Admin Actions ──
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -95,7 +113,7 @@ export default function AdminModal({ isOpen, onClose, onDataChanged }: AdminModa
     try {
       const res = await fetch('/api/admin', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-admin-token': adminToken },
         body: JSON.stringify({
           action,
           payload,
