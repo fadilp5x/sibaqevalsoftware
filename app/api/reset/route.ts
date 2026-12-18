@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { requireAdmin } from '@/lib/admin-access'
 import { connectDB } from '@/lib/mongodb'
 import { Program, Attempt } from '@/models'
 
@@ -68,14 +69,14 @@ const OFFICIAL_CANDIDATES: Record<string, Record<string, unknown>[]> = {
 const OFFICIAL_NAMES = ['Sahal', 'Ashif KC', 'Muhammed', 'Zidhan', 'Sinan P']
 
 export async function POST(request: Request) {
+  const denied = requireAdmin(request)
+  if (denied) return denied
   await connectDB()
 
-  let mode = 'test-only'
-  try {
-    const body = await request.json()
-    if (body.mode) mode = body.mode
-  } catch {
-    // default to test-only
+  const body = await request.json().catch(() => null)
+  const mode = body?.mode
+  if (!['all', 'test-only'].includes(mode) || body?.confirm !== 'RESET') {
+    return NextResponse.json({ error: 'Explicit mode and confirm: RESET required' }, { status: 400 })
   }
 
   if (mode === 'all') {
@@ -137,6 +138,3 @@ export async function POST(request: Request) {
   })
 }
 
-export async function GET() {
-  return POST(new Request('http://localhost/api/reset', { method: 'POST' }))
-}

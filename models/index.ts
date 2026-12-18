@@ -188,6 +188,7 @@ export interface IAnswer {
 }
 
 export interface IAttempt extends Document {
+  submissionId?: string
   quizId: Types.ObjectId
   programCode: string
   candidateName: string
@@ -201,6 +202,7 @@ export interface IAttempt extends Document {
 }
 
 const attemptSchema = new Schema<IAttempt>({
+  submissionId: { type: String, unique: true, sparse: true },
   quizId: { type: Schema.Types.ObjectId, ref: 'Quiz', required: true },
   programCode: { type: String, required: true },
   candidateName: { type: String, required: true },

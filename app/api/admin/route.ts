@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { requireAdmin } from '@/lib/admin-access'
+import { escapeRegex, studyStreak } from '@/lib/assessment'
 import { connectDB } from '@/lib/mongodb'
 import { Program, Quiz, StudyMaterial, Attempt } from '@/models'
 
 export const dynamic = 'force-dynamic'
 
-export async function GET() {
+export async function GET(request: Request) {
+  const denied = requireAdmin(request)
+  if (denied) return denied
   await connectDB()
 
   try {
@@ -38,6 +42,8 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const denied = requireAdmin(request)
+  if (denied) return denied
   await connectDB()
   const body = await request.json()
 
@@ -61,7 +67,7 @@ export async function POST(request: NextRequest) {
         // Delete associated attempts
         await Attempt.deleteMany({
           programCode: programCode.toUpperCase(),
-          candidateName: { $regex: new RegExp(`^${candidateName.trim()}$`, 'i') },
+          candidateName: { $regex: new RegExp('^' + escapeRegex(candidateName.trim()) + '$', 'i') },
         })
 
         return NextResponse.json({ success: true, message: `Candidate ${candidateName} and attempts removed.` })
@@ -162,7 +168,7 @@ export async function POST(request: NextRequest) {
               ? Math.round(remainingAttempts.reduce((s, a) => s + a.percentage, 0) / remainingAttempts.length)
               : 0
             program.candidates[candIdx].overallAccuracy = avg
-            program.candidates[candIdx].streakDays = remainingAttempts.length
+            program.candidates[candIdx].streakDays = studyStreak(remainingAttempts.map(a => a.submittedAt))
             program.markModified('candidates')
             await program.save()
           }
