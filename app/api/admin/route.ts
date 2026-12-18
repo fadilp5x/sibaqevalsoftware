@@ -67,76 +67,7 @@ export async function POST(request: NextRequest) {
         // Delete associated attempts
         await Attempt.deleteMany({
           programCode: programCode.toUpperCase(),
-          candidateName: { $regex: new RegExp(`^${escapeRegex(candidateName.trim())}import { NextRequest, NextResponse } from 'next/server'
-import { requireAdmin } from '@/lib/admin-access'
-import { escapeRegex, studyStreak } from '@/lib/assessment'
-import { connectDB } from '@/lib/mongodb'
-import { Program, Quiz, StudyMaterial, Attempt } from '@/models'
-
-export const dynamic = 'force-dynamic'
-
-export async function GET(request: Request) {
-  const denied = requireAdmin(request)
-  if (denied) return denied
-  await connectDB()
-
-  try {
-    const [programs, quizzes, materials, attempts] = await Promise.all([
-      Program.find({}).sort({ code: 1 }).lean(),
-      Quiz.find({}).sort({ createdAt: -1 }).lean(),
-      StudyMaterial.find({}).sort({ createdAt: -1 }).lean(),
-      Attempt.find({}).sort({ submittedAt: -1 }).limit(100).lean(),
-    ])
-
-    // Extract all candidates flattened with program info
-    const candidates = programs.flatMap((p) =>
-      (p.candidates || []).map((c) => ({
-        ...c,
-        programCode: p.code,
-        programTitle: p.title,
-        division: p.division,
-      }))
-    )
-
-    return NextResponse.json({
-      candidates,
-      programs,
-      quizzes,
-      materials,
-      attempts,
-    })
-  } catch (err) {
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 })
-  }
-}
-
-export async function POST(request: NextRequest) {
-  const denied = requireAdmin(request)
-  if (denied) return denied
-  await connectDB()
-  const body = await request.json()
-
-  const { action, payload } = body
-
-  try {
-    switch (action) {
-      // ── Candidate Actions ──
-      case 'deleteCandidate': {
-        const { programCode, candidateName } = payload
-        if (!programCode || !candidateName) {
-          return NextResponse.json({ error: 'programCode and candidateName required' }, { status: 400 })
-        }
-
-        // Remove from program
-        await Program.findOneAndUpdate(
-          { code: programCode.toUpperCase() },
-          { $pull: { candidates: { name: candidateName } } }
-        )
-
-        // Delete associated attempts
-        await Attempt.deleteMany({
-          programCode: programCode.toUpperCase(),
-          candidateName: { $regex: , 'i') },
+          candidateName: { $regex: new RegExp('^' + escapeRegex(candidateName.trim()) + '$', 'i') },
         })
 
         return NextResponse.json({ success: true, message: `Candidate ${candidateName} and attempts removed.` })
