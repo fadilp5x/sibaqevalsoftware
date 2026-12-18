@@ -108,7 +108,7 @@ export default function CampusDashboardClient({
       if (Array.isArray(data)) {
         setPrograms(data)
       }
-    } catch (e) {
+    } catch {
       setRefreshError('Could not refresh programs. Please try again.')
     } finally { setRefreshing(false) }
   }
